@@ -8,13 +8,13 @@ Angle E only: the English DEV post draft for QueueTrace, following the challenge
 
 - Read the official challenge page and the repository README, `docs/RENCANA.md`, `queuetrace/tracing.py`, and `queuetrace/agent.py` at commit `de357b6ea9c79db4e1de86dca426fda5b1d33711`.
 - Ran the repository tests in a clean virtual environment with sentry-sdk 3.1.0: 3/3 passed.
-- Drafted the paste-ready DEV post below. Updated 21 Dec 2026 after real traces were sent to Sentry (org herlianto, project queuetrace) and read back in Explore, Agents: buggy conversation `queuetrace_buggy_1797853568` and fixed conversation `queuetrace_fixed_1797853587`. Dashboard figures and local run figures are labelled separately below and never mixed. Screenshot slots and the video link slot remain until real files/links are inserted.
+- Drafted the paste-ready DEV post below. Updated 21 Dec 2026 after real traces were sent to Sentry (org herlianto, project queuetrace) and read back in Explore, Agents: buggy conversation `queuetrace_buggy_1797853568` and fixed conversation `queuetrace_fixed_1797853587`. Dashboard figures and local run figures are labelled separately below and never mixed. Screenshots and the demo video link were inserted 21 Dec 2026.
 
 ## Paste-ready DEV draft
 
 Suggested title: I Traced My Deadline Agent with Sentry and Found the Tokens It Was Wasting
 
-Tags: #sentrychallenge [SLOT: add team DEV handles here if entering as a team]
+Tags: #sentrychallenge
 
 ### How I Traced My Agent
 
@@ -32,8 +32,8 @@ invoke_agent QueueTrace        gen_ai.invoke_agent
 
 Each chat span carries the model, the input messages, and `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` from the provider response. Each tool span carries the tool name, its arguments, its result, and an error status when the call fails. Every run also sets a conversation ID, so runs show up under Sentry Explore, Agents, Conversations, where I can read one run end to end instead of guessing from terminal output.
 
-[SLOT: screenshot of the trace waterfall in Sentry]
-[SLOT: screenshot of the run in Conversations]
+![Fixed trace timeline in Sentry](https://raw.githubusercontent.com/cunong05/queuetrace/main/docs/screenshots/03-fixed-timeline.png)
+![Agents overview in Sentry](https://raw.githubusercontent.com/cunong05/queuetrace/main/docs/screenshots/01-agents-overview.png)
 
 ### How It Performs
 
@@ -57,7 +57,7 @@ Fixed mode, from the local run stats printed by the agent: 7 model calls, input 
 
 The headline comparison, dashboard against dashboard: chat tokens fell from 4,630 in buggy mode to 3,125 in fixed mode, about 32.5 percent fewer, on the same notes. Local input tokens fell from 5,370 to 4,498. Cost on the free tiers is $0 out of pocket; the $0.00162 above is Sentry's own estimate for the two traces.
 
-[SLOT: screenshot of token usage per LLM call in Sentry]
+![Token usage per LLM call](https://raw.githubusercontent.com/cunong05/queuetrace/main/docs/screenshots/04-token-usage-detail.png)
 
 ### What Went Wrong
 
@@ -65,7 +65,7 @@ QueueTrace ships in two modes on purpose, because the first version had two habi
 
 First, wasted tokens. In buggy mode (`--mode buggy`), every loop iteration resends the full raw notes to the model. The notes never change, but the agent pays to read them again on every step, and the input token count on each `gen_ai.chat` span shows the same payload coming back again and again. In the buggy trace the chat tokens climb every call: 616, 857, 988, 1,049, 1,120, totalling 4,630 on the Sentry dashboard, and the local run stats counted 1,884 note characters resent across loops.
 
-Second, a broken tool call that would not die. The sample notes contain an impossible date, `2026-13-40`. `parse_date` correctly rejects it, but buggy mode keeps retrying the same broken call (capped at 3 retries in this demo so the run always finishes). In the trace that shows up as repeated `gen_ai.execute_tool` spans. In the buggy trace I sent, `dedupe_items` ran 2 times and `parse_date` ran 3 times, all three for the same date, 2026-12-20, while the impossible date never got its own error span: buggy mode finished with 0 errors and quietly skipped the hard part. [SLOT: screenshot of the buggy waterfall]
+Second, a broken tool call that would not die. The sample notes contain an impossible date, `2026-13-40`. `parse_date` correctly rejects it, but buggy mode keeps retrying the same broken call (capped at 3 retries in this demo so the run always finishes). In the trace that shows up as repeated `gen_ai.execute_tool` spans. In the buggy trace I sent, `dedupe_items` ran 2 times and `parse_date` ran 3 times, all three for the same date, 2026-12-20, while the impossible date never got its own error span: buggy mode finished with 0 errors and quietly skipped the hard part. ![Buggy timeline in Sentry](https://raw.githubusercontent.com/cunong05/queuetrace/main/docs/screenshots/02-buggy-timeline.png)
 
 There was also a smaller, very real bug in my instrumentation itself: my first version called `span.set_status(...)`, which does not exist in sentry-sdk 3.x. The fix was one line, `span.status = "error"`, but I only found it because the first traced run failed loudly instead of silently dropping the error state.
 
@@ -79,11 +79,11 @@ Fixed mode (`--mode fixed`) changes three things, each one aimed at something th
 
 Side by side, dashboard figures: buggy 4,630 chat tokens, 0 errors, 5.00 second timespan; fixed 3,125 chat tokens, 1 error, 6.00 second timespan. The fixed trace is slightly longer on the clock and much cheaper in tokens, and unlike buggy mode it actually surfaces the broken date instead of skipping it.
 
-[SLOT: demo video link]
+Demo video (77 seconds, narrated): https://github.com/cunong05/queuetrace/blob/main/docs/queuetrace-demo-voiced-v2.mp4
 
 ### Bonus: Conversations, Broken Tool Calls, and Wasted Tokens
 
-All three bonus themes are the core of this project. Conversations let me read a whole run as one story: what the model saw, which tools it called, and where it went wrong. The broken tool call (`2026-13-40`) is visible as an error span with its arguments attached, not buried in a log line. And the wasted tokens are not a guess: the buggy trace shows the full notes payload resent on every loop, span by span. [SLOT: screenshot of the broken tool call span with arguments and error]
+All three bonus themes are the core of this project. Conversations let me read a whole run as one story: what the model saw, which tools it called, and where it went wrong. The broken tool call (`2026-13-40`) is visible as an error span with its arguments attached, not buried in a log line. And the wasted tokens are not a guess: the buggy trace shows the full notes payload resent on every loop, span by span. ![Broken parse_date tool call](https://raw.githubusercontent.com/cunong05/queuetrace/main/docs/screenshots/05-broken-tool-call-parse-date.png)
 
 The lesson I am taking away: an agent that "works" in the terminal can still be wasting most of its tokens and retrying calls that can never succeed. Tracing turned those suspicions into numbers I could fix against.
 
@@ -113,7 +113,7 @@ Repository: https://github.com/cunong05/queuetrace
 
 ## Risks and gaps
 
-- Traces are sent and verified on the dashboard (21 Dec 2026). Still blocking for posting: real Sentry screenshots for every screenshot slot and the demo video link. The draft must not publish with slots remaining.
+- Traces are sent and verified on the dashboard (21 Dec 2026). Screenshots and demo video link inserted 21 Dec 2026. Ready to post on user approval.
 - The paired numbers come from one buggy run and one fixed run on the same sample notes, not an average. The fixed local wall time includes one Groq 429 retry, which is stated wherever that figure appears.
 - Cost is stated as $0 because both the model tier and the Sentry plan are free. If the integration agent switches model or plan, that line must change.
 - Whether span names and attributes match current Sentry Agent Tracing documentation is Angle D. The draft describes what the code emits, which was verified, and makes no claim beyond that.
