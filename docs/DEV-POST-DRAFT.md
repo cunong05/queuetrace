@@ -8,7 +8,7 @@ Angle E only: the English DEV post draft for QueueTrace, following the challenge
 
 - Read the official challenge page and the repository README, `docs/RENCANA.md`, `queuetrace/tracing.py`, and `queuetrace/agent.py` at commit `de357b6ea9c79db4e1de86dca426fda5b1d33711`.
 - Ran the repository tests in a clean virtual environment with sentry-sdk 3.1.0: 3/3 passed.
-- Drafted the paste-ready DEV post below using only the measured fixed-mode run recorded in the repository (5 model calls, 4 tool calls, 1 tool error, 2,315 input tokens, 374 output tokens, 7.19 seconds). Buggy-mode comparison numbers, Sentry screenshots, and the video link are explicit slots, because the buggy comparison run has not produced numbers yet (Groq free tier rate limit 429) and no traces have been sent to Sentry yet (no DSN).
+- Drafted the paste-ready DEV post below. Updated 21 Dec 2026 after real traces were sent to Sentry (org herlianto, project queuetrace) and read back in Explore, Agents: buggy conversation `queuetrace_buggy_1797853568` and fixed conversation `queuetrace_fixed_1797853587`. Dashboard figures and local run figures are labelled separately below and never mixed. Screenshot slots and the video link slot remain until real files/links are inserted.
 
 ## Paste-ready DEV draft
 
@@ -37,26 +37,35 @@ Each chat span carries the model, the input messages, and `gen_ai.usage.input_to
 
 ### How It Performs
 
-Here is one real fixed-mode run, measured end to end:
+On 21 Dec 2026 I ran both modes on the same sample notes and sent the traces to Sentry. The Sentry Agents dashboard for the project then showed 2 traces, 10 LLM calls, 7.8K tokens, an estimated cost of $0.00162, 10 tool calls, and 1 error, all on model `openai/gpt-oss-20b`.
 
-- Model calls: 5
-- Tool calls: 4
-- Tool errors: 1 (an impossible date, `2026-13-40`, rejected by `parse_date`)
-- Input tokens: 2,315
-- Output tokens: 374
-- Wall time: 7.19 seconds
-- Cost: $0. The model runs on a free tier and Sentry Agent Tracing is included in the free Developer plan.
+Buggy mode, read from the Sentry dashboard (conversation `queuetrace_buggy_1797853568`):
 
-[SLOT: buggy-mode run for comparison: model calls, tool calls, input tokens, output tokens, wall time, all read from the Sentry traces]
+- 10 spans: 5 chat spans and 5 tool spans, 0 errors, 5.00 second timespan
+- Chat tokens per call: 616, 857, 988, 1,049, 1,120. Total 4,630
+- Tools: `dedupe_items` called 2 times, `parse_date` called 3 times, all three times for the same date, 2026-12-20
+
+Buggy mode, from the local run stats printed by the agent: 6 model calls, input 5,370 tokens, output 608 tokens, 1,884 note characters resent across loops, 7.33 seconds.
+
+Fixed mode, read from the Sentry dashboard (conversation `queuetrace_fixed_1797853587`):
+
+- 10 spans: 5 chat spans and 5 tool spans, 1 error, 6.00 second timespan
+- Chat tokens per call: 442, 572, 638, 700, 773. Total 3,125
+- Tools: `dedupe_items` called 1 time, `parse_date` called for 2026-12-20, 2026-12-21, 2026-13-40 (the error), and 2026-12-28
+
+Fixed mode, from the local run stats printed by the agent: 7 model calls, input 4,498 tokens, output 538 tokens, 0 note characters resent, 15.41 seconds including one Groq 429 rate limit retry.
+
+The headline comparison, dashboard against dashboard: chat tokens fell from 4,630 in buggy mode to 3,125 in fixed mode, about 32.5 percent fewer, on the same notes. Local input tokens fell from 5,370 to 4,498. Cost on the free tiers is $0 out of pocket; the $0.00162 above is Sentry's own estimate for the two traces.
+
 [SLOT: screenshot of token usage per LLM call in Sentry]
 
 ### What Went Wrong
 
 QueueTrace ships in two modes on purpose, because the first version had two habits that only became obvious once I could see the traces.
 
-First, wasted tokens. In buggy mode (`--mode buggy`), every loop iteration resends the full raw notes to the model. The notes never change, but the agent pays to read them again on every step, and the input token count on each `gen_ai.chat` span shows the same payload coming back again and again. [SLOT: buggy input tokens per chat span, from traces]
+First, wasted tokens. In buggy mode (`--mode buggy`), every loop iteration resends the full raw notes to the model. The notes never change, but the agent pays to read them again on every step, and the input token count on each `gen_ai.chat` span shows the same payload coming back again and again. In the buggy trace the chat tokens climb every call: 616, 857, 988, 1,049, 1,120, totalling 4,630 on the Sentry dashboard, and the local run stats counted 1,884 note characters resent across loops.
 
-Second, a broken tool call that would not die. The sample notes contain an impossible date, `2026-13-40`. `parse_date` correctly rejects it, but buggy mode keeps retrying the same broken call (capped at 3 retries in this demo so the run always finishes). In the trace that shows up as a stack of identical `gen_ai.execute_tool` spans with error status, each one triggering another model call. [SLOT: number of retried broken tool calls in the buggy trace, and screenshot]
+Second, a broken tool call that would not die. The sample notes contain an impossible date, `2026-13-40`. `parse_date` correctly rejects it, but buggy mode keeps retrying the same broken call (capped at 3 retries in this demo so the run always finishes). In the trace that shows up as repeated `gen_ai.execute_tool` spans. In the buggy trace I sent, `dedupe_items` ran 2 times and `parse_date` ran 3 times, all three for the same date, 2026-12-20, while the impossible date never got its own error span: buggy mode finished with 0 errors and quietly skipped the hard part. [SLOT: screenshot of the buggy waterfall]
 
 There was also a smaller, very real bug in my instrumentation itself: my first version called `span.set_status(...)`, which does not exist in sentry-sdk 3.x. The fix was one line, `span.status = "error"`, but I only found it because the first traced run failed loudly instead of silently dropping the error state.
 
@@ -66,9 +75,10 @@ Fixed mode (`--mode fixed`) changes three things, each one aimed at something th
 
 1. Dedupe before the model. Notes are deduplicated up front, so the model sees each item once instead of re-reading the full dump every loop.
 2. Compact history. The conversation history stays short, so input tokens per chat span stop growing with every iteration.
-3. Never retry a failed tool call. A `parse_date` error is reported once and the agent moves on. In the measured fixed run above, the impossible date produced exactly 1 tool error out of 4 tool calls, and the run finished in 7.19 seconds.
+3. Never retry a failed tool call. A `parse_date` error is reported once and the agent moves on. In the fixed trace above, the impossible date produced exactly 1 error span, `dedupe_items` ran once, and every date got checked exactly once.
 
-[SLOT: side-by-side buggy vs fixed numbers from Sentry: model calls, tool calls, total tokens, wall time]
+Side by side, dashboard figures: buggy 4,630 chat tokens, 0 errors, 5.00 second timespan; fixed 3,125 chat tokens, 1 error, 6.00 second timespan. The fixed trace is slightly longer on the clock and much cheaper in tokens, and unlike buggy mode it actually surfaces the broken date instead of skipping it.
+
 [SLOT: demo video link]
 
 ### Bonus: Conversations, Broken Tool Calls, and Wasted Tokens
@@ -93,7 +103,7 @@ Repository: https://github.com/cunong05/queuetrace
 3/3 tests passed
 ```
 
-- Measured fixed run figures are taken from `docs/RENCANA.md` in the repository (5 model calls, 4 tool calls, 1 tool error, 2,315 input tokens, 374 output tokens, 7.19 seconds). They were not re-measured for this angle and no model call was made.
+- Paired buggy/fixed figures were measured 21 Dec 2026: local run stats printed by the agent (buggy 6 model calls, input 5,370, output 608, 1,884 note characters resent, 7.33 seconds; fixed 7 model calls, input 4,498, output 538, 0 resent, 15.41 seconds with one 429 retry) and Sentry dashboard readback in Explore, Agents (2 traces, 10 LLM calls, 7.8K tokens, est. cost $0.00162, 10 tool calls, 1 error; buggy chat tokens 616/857/988/1,049/1,120 total 4,630; fixed 442/572/638/700/773 total 3,125).
 - Span names and attributes quoted in the draft were checked against `queuetrace/tracing.py`: `gen_ai.invoke_agent`, `gen_ai.chat`, `gen_ai.execute_tool`, `gen_ai.conversation.id`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, and `span.status = "error"` for sentry-sdk 3.x.
 
 ## Files changed
@@ -103,9 +113,8 @@ Repository: https://github.com/cunong05/queuetrace
 
 ## Risks and gaps
 
-- Unverified and blocking for posting: no traces have been sent to Sentry yet (no DSN, per `docs/RENCANA.md`). The challenge requires real traces and screenshots in the post, so every screenshot slot must be filled from a real Sentry project before publishing. The draft must not publish with slots remaining.
-- Buggy-mode comparison numbers do not exist yet: the comparison run hit the Groq free tier rate limit (429, 10 RPM). All buggy figures are slots. Do not estimate them; Angle B rate-limit handling may change what the buggy run produces, so fill the slots only from the final traces.
-- The fixed-run numbers come from one recorded run, not an average. The draft says "one real fixed-mode run" and does not claim typical performance.
+- Traces are sent and verified on the dashboard (21 Dec 2026). Still blocking for posting: real Sentry screenshots for every screenshot slot and the demo video link. The draft must not publish with slots remaining.
+- The paired numbers come from one buggy run and one fixed run on the same sample notes, not an average. The fixed local wall time includes one Groq 429 retry, which is stated wherever that figure appears.
 - Cost is stated as $0 because both the model tier and the Sentry plan are free. If the integration agent switches model or plan, that line must change.
 - Whether span names and attributes match current Sentry Agent Tracing documentation is Angle D. The draft describes what the code emits, which was verified, and makes no claim beyond that.
 
