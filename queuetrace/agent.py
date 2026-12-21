@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.request
 from datetime import date
 
@@ -76,8 +77,32 @@ def dedupe_items(lines):
 
 TOOL_FUNCS = {"parse_date": parse_date, "dedupe_items": dedupe_items}
 
+# Buggy mode retries a broken tool call at most this many times per call.
+BUGGY_TOOL_RETRIES = 3
 
-def call_model(messages):
+
+def _retry_after_seconds(exc, attempt, base_delay=1.0, max_delay=30.0):
+    """Polite wait for a 429: honour Retry-After, else exponential backoff."""
+    raw = None
+    try:
+        raw = exc.headers.get("Retry-After") if exc.headers else None
+    except Exception:
+        raw = None
+    if raw:
+        try:
+            return min(max(float(raw), 0.0), max_delay)
+        except ValueError:
+            pass  # HTTP-date form: fall through to backoff
+    return min(base_delay * (2 ** attempt), max_delay)
+
+
+def call_model(messages, max_retries=3, sleep=time.sleep,
+               opener=urllib.request.urlopen, stats=None):
+    """One chat completion, retrying HTTP 429 with bounded backoff.
+
+    At most max_retries extra attempts, so a rate-limited run always
+    terminates: it either succeeds or raises the last 429.
+    """
     key = os.environ.get("MODEL_API_KEY") or os.environ.get("GROQ_API_KEY")
     if not key:
         raise RuntimeError("set GROQ_API_KEY or MODEL_API_KEY")
@@ -86,13 +111,22 @@ def call_model(messages):
     if PROVIDER == "groq":
         payload["reasoning_effort"] = "low"
     body = json.dumps(payload).encode()
-    req = urllib.request.Request(
-        f"{BASE_URL}/chat/completions", data=body,
-        headers={"Authorization": f"Bearer {key}",
-                 "Content-Type": "application/json",
-                 "User-Agent": "Mozilla/5.0 QueueTrace/0.1"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return json.loads(resp.read())
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(
+            f"{BASE_URL}/chat/completions", data=body,
+            headers={"Authorization": f"Bearer {key}",
+                     "Content-Type": "application/json",
+                     "User-Agent": "Mozilla/5.0 QueueTrace/0.1"})
+        try:
+            with opener(req, timeout=120) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 or attempt >= max_retries:
+                raise
+            if stats is not None:
+                stats["rate_limit_retries"] = \
+                    stats.get("rate_limit_retries", 0) + 1
+            sleep(_retry_after_seconds(exc, attempt))
 
 
 def run(mode, notes, max_loops=8):
@@ -110,7 +144,9 @@ def run(mode, notes, max_loops=8):
     history = [{"role": "system", "content": system},
                {"role": "user", "content": f"Notes:\n{notes}"}]
     stats = {"mode": mode, "model_calls": 0, "tool_calls": 0,
-             "tool_errors": 0, "input_tokens": 0, "output_tokens": 0}
+             "tool_errors": 0, "input_tokens": 0, "output_tokens": 0,
+             "rate_limit_retries": 0, "tool_error_retries": 0,
+             "notes_chars_resent": 0}
     tool_error_retries = {}
 
     with tracing.agent_span("QueueTrace", conversation_id) as root:
@@ -120,11 +156,12 @@ def run(mode, notes, max_loops=8):
                 # Bug 1: resend the full raw notes on every single loop.
                 messages = history + [{"role": "user",
                                        "content": f"Full notes again:\n{notes}"}]
+                stats["notes_chars_resent"] += len(notes)
             else:
                 messages = history
             with tracing.chat_span(MODEL, PROVIDER, messages,
                                    conversation_id) as span:
-                resp = call_model(messages)
+                resp = call_model(messages, stats=stats)
                 choice = resp["choices"][0]
                 msg = choice["message"]
                 usage = resp.get("usage", {})
@@ -163,7 +200,14 @@ def run(mode, notes, max_loops=8):
                         # call by feeding the error back with no limit note.
                         key = (name, json.dumps(args, sort_keys=True))
                         tool_error_retries[key] = tool_error_retries.get(key, 0) + 1
-                        if mode == "fixed" and tool_error_retries[key] >= 1:
+                        if mode == "buggy" and tool_error_retries[key] <= BUGGY_TOOL_RETRIES:
+                            # Bug 2, bounded: explicitly ask for the same
+                            # broken call again so traces show the retry
+                            # loop, but cap it so the run still finishes.
+                            stats["tool_error_retries"] += 1
+                            result["instruction"] = (
+                                "Retry the exact same tool call again.")
+                        else:
                             result["instruction"] = "Do not retry this call."
                 history.append({"role": "tool",
                                 "tool_call_id": call["id"],

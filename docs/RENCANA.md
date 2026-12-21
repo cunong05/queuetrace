@@ -17,7 +17,7 @@ Agent triage catatan kerja berantakan jadi antrean deadline
 (OVERDUE/BLOCKED), tool parse_date + dedupe_items, model Groq free tier
 openai/gpt-oss-20b (OpenAI-compatible, bisa diganti endpoint lain).
 Dua mode: buggy (kirim ulang notes penuh tiap loop, retry tool rusak
-tanpa batas) vs fixed (dedupe dulu, history ringkas, tool error tidak
+terbatas 3x supaya run selesai) vs fixed (dedupe dulu, history ringkas, tool error tidak
 di-retry). Cerita postingan: traces menunjukkan token terbuang dan
 broken tool call, lalu fix-nya diukur dari traces juga.
 
@@ -33,6 +33,26 @@ broken tool call, lalu fix-nya diukur dari traces juga.
   SDK 3.x, diganti span.status = "error".
 - Run buggy pembanding belum dapat angka: Groq free tier kena rate
   limit 429 (10 RPM). Jalankan lagi nanti, jangan karang angka.
+
+## Integrasi sudut B-E (21 Des 2026, selesai)
+
+- B: patch 429 backoff sopan (maks 3 retry, hormati Retry-After maks
+  30 detik, eksponensial 1/2/4 detik) + buggy retry tool rusak terbatas
+  BUGGY_TOOL_RETRIES=3, stats tool_error_retries/notes_chars_resent/
+  rate_limit_retries. Terpasang, tes hijau.
+- C: naskah video demo maks 2 menit + daftar 5 screenshot wajib di
+  docs/VIDEO-SCRIPT.md, angka buggy tetap slot [ANGKA DARI TRACES].
+- D: tracing.py dicek ke docs resmi Sentry. Perbaikan terpasang:
+  truncasi sebelum json.dumps (JSON selalu parsable), format pesan
+  {role, parts}, system prompt ke gen_ai.system_instructions,
+  gen_ai.agent.name di tool span, import sentry_sdk.ai eksplisit +
+  warning stderr di set_conversation. Catatan: data_collection tidak
+  menyaring atribut manual, jangan klaim sebaliknya di postingan.
+- E: draft postingan DEV Inggris di docs/DEV-POST-DRAFT.md, slot
+  screenshot/angka buggy/video tetap slot, angka fixed terukur tetap
+  5 model calls, 4 tool calls, 1 tool error, 2.315 input tokens,
+  374 output tokens, 7,19 detik.
+- Tes total 10/10 lolos (sentry-sdk 3.1.0).
 
 ## Sisa sebelum posting
 
